@@ -319,6 +319,18 @@
   .setup button { margin-top: 10px; width: 100%; padding: 12px; border-radius: 12px; background: var(--text); color: var(--surface); font-weight: 700; }
   .toast { position: fixed; left: 50%; top: calc(12px + env(safe-area-inset-top)); transform: translate(-50%, -80px); background: var(--text); color: var(--surface); padding: 9px 16px; border-radius: 999px; font-size: 13px; font-weight: 600; transition: transform .25s; z-index: 20; }
   .toast.on { transform: translate(-50%, 0); }
+  #routineBar:not([hidden]) {display:flex;align-items:center;justify-content:space-between;background:var(--done-bg);color:var(--done);min-height:40px}
+  #routineBar[hidden] {display:none}
+  #routineBar small {color:inherit;font-size:12px}
+  .rt-controls {display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:14px}
+  .rt-controls select {font-size:16px;padding:8px;border:1px solid var(--line);border-radius:10px;background:var(--surface-2);color:var(--text)}
+  .rt-controls input {vertical-align:middle;width:20px;height:20px;accent-color:var(--done)}
+  #routineHint {font-size:12px;color:var(--muted);margin:8px 0 12px}
+  #routineRows button {width:100%;text-align:left;font-size:14px;font-weight:650;min-height:46px}
+  #routineRows .box {margin-left:auto}
+  #routineRows .on {color:var(--done);background:var(--done-bg);border-radius:10px}
+  .rt-info {display:flex;gap:10px;padding:6px 4px;color:var(--muted);font-size:12px}
+  .rt-time {flex:none;width:47px;font-size:13px;font-variant-numeric:tabular-nums}
 </style>
 </head>
 <body>
@@ -342,6 +354,7 @@
   <div class="allday day-only" id="allday"></div>
   <section class="reading-progress day-only" id="readingProgress" aria-label="読書の進捗"></section>
   <section class="day-only" id="sleepSummary" style="margin:4px 12px 6px;padding:9px 12px;border-radius:14px;background:#eef0fb;color:#343d70;font-size:12px" aria-label="睡眠"></section>
+  <button type="button" id="routineBar" class="day-only checkbar" hidden>ルーティン</button>
   <div class="day-only" style="display:flex;align-items:center;gap:6px"><button class="checkbar" id="checkBar" type="button" style="flex:1">今日のチェック</button><button class="mini" type="button" id="recordPushOpen" style="margin-right:12px;white-space:nowrap">通知設定</button></div>
   <div class="cols day-only">
     <div></div>
@@ -381,6 +394,20 @@
 </nav>
 
 <div class="scrim" id="scrim"></div>
+<section class="editor" id="routinePanel" inert aria-label="ルーティン">
+  <div class="grab"></div>
+  <div class="cp-head"><b id="routineTitle"></b><span id="routineCount"></span></div>
+  <div class="rt-controls">
+    <select id="routineMode" aria-label="退社時刻・休日">
+      <option value="normal">20時退社</option><option value="late">21時退社</option><option value="off">休日</option>
+    </select>
+    <label><input type="checkbox" id="routineTrain"> 筋トレの日</label>
+  </div>
+  <p id="routineHint"></p>
+  <div id="routineRows"></div>
+  <p class="cp-note">チェックはこの端末のブラウザに保存されます。シートの「今日のチェック」とは別の記録です。</p>
+  <div class="actions"><button class="ghost" id="routineClose" type="button" style="flex:1">閉じる</button></div>
+</section>
 <section class="editor" id="checkPanel" aria-label="今日のチェック">
   <div class="grab"></div>
   <div class="cp-head"><b id="cpTitle">今日のチェック</b><span id="cpStreak"></span></div>
@@ -633,6 +660,7 @@
     renderReadingProgress();
     renderSleep();
     renderWeek(today);
+    renderRoutine();
     $('allday').innerHTML = (day.allDay || []).map((t) => '<span class="pill">終日 ' + esc(t) + '</span>').join('');
 
     const html = [];
@@ -1301,6 +1329,123 @@
     checkSaveQueue[date] = task;
     return task;
   }
+  // ルーティンは日付別に端末へ保存。シートの実績や予定は書き換えない。
+  const routinePrefix = 'jikan-routine-v1:';
+  function routineRead(date) {
+    try { return JSON.parse(localStorage.getItem(routinePrefix + date)) || {}; }
+    catch (_) { return {}; }
+  }
+  function routinePlan(date) {
+    const day = parse(date).getDay();
+    const r = routineRead(date);
+    const mode = r.mode || (day === 0 || day === 6 ? 'off' : 'normal');
+    const late = mode === 'late', off = mode === 'off';
+    const shift = routineRead(addDays(date,-1)).mode === 'late';
+    const train = !late && (r.training ?? (off || [1,2,4].includes(day)));
+    const rows = [];
+    const add = (time, label, id) => rows.push({time, label, id});
+    add(shift ? '7:00' : '6:30','起床・着替え・外へ移動','wake');
+    add(shift ? '7:15' : '6:45','ランニング 15分','run');
+    add(shift ? '7:30' : '7:00','帰宅・クールダウン');
+    add(shift ? '7:40' : '7:10','シャワー・身支度');
+    add(shift ? '8:05' : '7:35','瞑想 10分','meditate');
+    if (!shift || off) add(shift ? '8:15' : '7:45','マーケティングの勉強 30分','study');
+    if (!off) {
+      add('8:15','出発準備');
+      if (shift) add('8:25','通勤中にマーケティングの勉強 30分','study');
+      add(shift ? '通勤中' : '8:25','通勤・読書','read');
+      add('9:40','仕事開始');
+      add(late ? '21:00' : '20:00','退社');
+    } else add('日中','読書','read');
+    if (off) {
+      if (train) add('夜','筋トレ 30分','train');
+      add('夜','手書きの日記 30分','journal');
+      add('23:50','就寝','sleep');
+    } else {
+      let t = late ? 1335 : 1275;
+      function at(label, minutes, id) {
+        const time = Math.floor(t/60)%24 + ':' + String(t%60).padStart(2,'0');
+        add(time,label,id);
+        t += minutes;
+      }
+      if (train) at('帰宅・筋トレ 30分',30,'train');
+      at(train ? '入浴' : '帰宅・入浴',20);
+      at('調理・夕食・片付け',60);
+      at('手書きの日記 30分',30,'journal');
+      at('歯磨き・就寝準備',15);
+      if (!late && !train) at('自由時間',30);
+      at(late ? '就寝（翌日）' : '就寝',0,'sleep');
+    }
+    return {r,mode,train,rows};
+  }
+  function renderRoutine() {
+    const date = state.date;
+    const bar = $('routineBar');
+    bar.hidden = date < '2026-12-23';
+    if (bar.hidden) return;
+    const {r,mode,train,rows} = routinePlan(date);
+    const tasks = rows.filter(x => x.id);
+    const count = tasks.filter(x => r[x.id]).length;
+    const monday = addDays(date,-((parse(date).getDay()+6)%7));
+    let total = 0;
+    for (let i=0; i<7; i++) if (routineRead(addDays(monday,i)).train) total++;
+    const score = count + '/' + tasks.length;
+    bar.innerHTML = '<b>ルーティン　' + score + '</b><small>今週の筋トレ ' + total + '/5　›</small>';
+    $('routineTitle').textContent = date.slice(5).replace('-', '/') + ' のルーティン';
+    $('routineCount').textContent = score + '　筋トレ ' + total + '/5';
+    $('routineMode').value = mode;
+    $('routineTrain').checked = train;
+    $('routineTrain').disabled = mode === 'late';
+    $('routineHint').textContent = mode === 'late' ? '筋トレ休み。翌朝は7時起床。平日の勉強は行きの電車で30分。' : '筋トレは週5回が目標。曜日は変更できます。';
+    $('routineRows').innerHTML = rows.map(({time,label,id}) => {
+      const detail = '<span class="rt-time">' + time + '</span><span>' + label + '</span>';
+      if (!id) return '<div class="rt-info">' + detail + '</div>';
+      return '<button type="button" class="cpi' + (r[id]?' on':'') + '" data-task="' + id + '" aria-pressed="' + !!r[id] + '">' + detail +
+        '<span class="box">' + (r[id]?'✓':'') + '</span></button>';
+    }).join('');
+  }
+  function routineSave(change) {
+    const date = state.date;
+    const r = routineRead(date);
+    change(r);
+    try { localStorage.setItem(routinePrefix+date,JSON.stringify(r)); }
+    catch (_) { toast('保存できませんでした。端末の保存設定を確認してください'); }
+    renderRoutine();
+  }
+  $('routineMode').onchange = ev => routineSave(r => {
+    if (r.train && ev.target.value === 'late') { toast('筋トレのチェックを外してから変更してください'); return; }
+    r.mode = ev.target.value;
+  });
+  $('routineTrain').onchange = ev => routineSave(r => {
+    if (r.train && !ev.target.checked) { toast('筋トレのチェックを外してから変更してください'); return; }
+    r.training = ev.target.checked;
+  });
+  $('routineRows').onclick = ev => {
+    const button = ev.target.closest('[data-task]');
+    if (!button) return;
+    const key = button.dataset.task;
+    routineSave(r => { r[key] = !r[key]; if (key === 'train' && r[key]) r.training = true; });
+    const next = $('routineRows').querySelector('[data-task="'+key+'"]');
+    if (next) next.focus({preventScroll:true});
+  };
+  function closeRoutine() {
+    $('routinePanel').classList.remove('on');
+    $('routinePanel').inert = true;
+    $('scrim').classList.remove('on');
+  }
+  $('routineBar').onclick = () => {
+    renderRoutine();
+    $('scrim').classList.add('on');
+    $('routinePanel').inert = false;
+    $('routinePanel').classList.add('on');
+    $('routinePanel').scrollTop = 0;
+  };
+  $('routineClose').onclick = closeRoutine;
+  swipeToClose($('routinePanel'),closeRoutine);
+  window.addEventListener('storage', ev => {
+    if (ev.key && ev.key.startsWith(routinePrefix)) renderRoutine();
+  });
+
   function openChecks() {
     $('scrim').classList.add('on');
     $('checkPanel').classList.add('on');
@@ -1466,7 +1611,7 @@
   renderTimer();
   document.addEventListener('visibilitychange', () => { if (!document.hidden) syncTimer(); });
 
-  $('scrim').onclick = () => { closeEditor(); closeChecks(); };
+  $('scrim').onclick = () => { closeEditor(); closeChecks(); closeRoutine(); };
   $('closeBtn').onclick = closeEditor;
   $('saveBtn').onclick = save;
   $('insertActual').onclick = () => {
@@ -1750,7 +1895,7 @@
   }catch(e){recordPushMessage(e.message);}finally{recordPushBusy=false;}};
 
   // 新しい版が公開されていたら、端末に保存した画面を入れ替えて読み込み直す（入力中は待つ）
-  const APP_VERSION = '20261121171630';
+  const APP_VERSION = '20261223165001';
   function checkUpdate() {
     if (!IS_SITE || APP_VERSION === 'dev') return;
     fetch('./?nosw=' + Date.now(), { cache: 'no-store' }).then((r) => (r.ok ? r.text() : '')).then((html) => {
