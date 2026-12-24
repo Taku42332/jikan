@@ -416,6 +416,13 @@
     <label><input type="checkbox" id="routineTrain"> 筋トレの日</label>
   </div>
   <p id="routineHint"></p>
+  <details id="nightLog" style="margin:10px 0;font-size:14px;padding:10px;border-radius:12px;background:var(--surface-2)">
+    <summary>夜に済ませた分を記録</summary>
+    <p class="cp-note">済んだ分は翌朝のチェックから外れます。カレンダーに残る予備枠は自由時間です。</p>
+    <label style="display:block;padding:12px 0"><input type="checkbox" id="nightGym"> 夜の筋トレ</label>
+    <label style="display:block;padding:8px 0"><input type="checkbox" id="nightOther"> 夜の運動（筋トレ以外）</label>
+    <label style="display:block;padding:12px 0"><input type="checkbox" id="nightStudy"> 夜の勉強 30分</label>
+  </details>
   <div id="routineRows"></div>
   </div>
   <div id="reviewView" hidden>
@@ -1368,17 +1375,34 @@
     const train = !late && (r.training ?? (off || [1,2,4].includes(day)));
     const rows = [];
     const add = (time, label, id) => rows.push({time, label, id});
-    const shortMorning = shift && !off;
-    add(shift ? '7:00' : '6:30',shortMorning ? '起床・水分補給' : '起床・着替え・外へ移動','wake');
-    if (!shortMorning) {
-      add(shift ? '7:15' : '6:45','ランニング 15分','run');
-      add(shift ? '7:30' : '7:00','帰宅・クールダウン');
+    const prev = addDays(date,-1);
+    const last = routineRead(prev);
+    const prevDay = parse(prev).getDay();
+    const paired = date >= '2026-12-25';
+    const prevGym = last.training ?? [0,1,2,4,6].includes(prevDay);
+    const reserved = syncedPlan.some(sp=>/筋トレ.*(繰り越し|予備|振替)/.test(sp.text));
+    const rested = last.review?.train==='rest' && !reserved;
+    const backup = paired && (reserved || shift || last.review?.train==='miss' || (prevGym && !rested) || r.trainAM);
+    const nightExercise = paired && (last.train || last.exerciseNight);
+    const nightStudy = paired && last.studyNight;
+    if (backup) {
+      add('6:50','起床・着替え','wake');
+      if (nightExercise && !r.trainAM) add('7:00','前夜に運動済み・自由時間');
+      else add('7:00','自宅で筋トレ 30分（前夜分）','trainAM');
+      add('7:30','シャワー・身支度');
+    } else {
+      add('6:30','起床・着替え・外へ移動','wake');
+      if (!nightExercise || r.run) {
+        add('6:45','ランニング 15分','run');
+        add('7:00','帰宅・クールダウン');
+      } else add('6:45','前夜に運動済み・自由時間');
+      add('7:10','シャワー・身支度');
+      add('7:35','瞑想 10分','meditate');
     }
-    add(shift && off ? '7:40' : '7:10','シャワー・身支度');
-    add(shift && off ? '8:05' : '7:35','瞑想 10分','meditate');
-    add(shift && off ? '8:15' : '7:45','自宅でマーケティングの勉強 30分','study');
+    if (nightStudy && !r.study) add(backup?'7:50':'7:45','前夜に勉強済み・自由時間');
+    else add(backup?'7:50':'7:45','自宅でマーケティングの勉強 30分','study');
     if (!off) {
-      add('8:15','出発準備');
+      add(backup?'8:20':'8:15','出発準備');
       add('8:25','通勤・読書','read');
       add('9:40','仕事開始');
       add(late ? '21:00' : '20:00','退社');
@@ -1416,7 +1440,7 @@
     const count = tasks.filter(x => r[x.id]).length;
     const monday = addDays(date,-((parse(date).getDay()+6)%7));
     let total = 0;
-    for (let i=0; i<7; i++) if (routineRead(addDays(monday,i)).train) total++;
+    for (let i=0; i<7; i++) { const log=routineRead(addDays(monday,i)); if (log.train || log.trainAM) total++; }
     const score = count + '/' + tasks.length;
     bar.innerHTML = '<b>ルーティン　' + score + '</b><small>今週の筋トレ ' + total + '/5　›</small>';
     $('routineTitle').textContent = date.slice(5).replace('-', '/') + ' のルーティン';
@@ -1424,7 +1448,11 @@
     $('routineMode').value = mode;
     $('routineTrain').checked = train;
     $('routineTrain').disabled = mode === 'late';
-    $('routineHint').textContent = mode === 'late' ? '筋トレ休み。翌朝は7時起床。出勤日はランニングを休み、7:45から自宅で勉強。通勤中は読書のみ。' : '筋トレは週5回が目標。曜日は変更できます。';
+    $('routineHint').textContent='夜にできなかった運動は翌朝に。勉強は自宅で夜か翌朝の30分。通勤は読書のみ。';
+    $('nightLog').hidden=date<'2026-12-24';
+    $('nightGym').checked=!!r.train;
+    $('nightOther').checked=!!r.exerciseNight;
+    $('nightStudy').checked=!!r.studyNight;
     $('routineRows').innerHTML = rows.map(({time,label,id}) => {
       const detail = '<span class="rt-time">' + time + '</span><span>' + label + '</span>';
       if (!id) return '<div class="rt-info">' + detail + '</div>';
@@ -1446,6 +1474,13 @@
     const prev = addDays(date,-1);
     const night = routinePlan(prev), morning = routinePlan(date);
     return reviewTasks.map(([id,label,tip],i) => {
+      if(date>='2026-12-25') {
+        if (id==='study' && night.r.studyNight) return {id,label:'勉強（夜）',date:prev,key:'studyNight',time:'夜',tip,status:'done'};
+        if (id==='train' && !night.r.train && night.r.exerciseNight) return {id,label:'運動（夜）',date:prev,key:'exerciseNight',time:'夜',tip,status:'done'};
+        if (id==='train' && !night.r.train && (morning.r.trainAM || morning.rows.some(x=>x.id==='trainAM'))) {
+          return {id,label:'筋トレ（朝）',date,key:'trainAM',time:'7:00',tip:'寝る前にウェアを用意する。',status:morning.r.trainAM?'done':morning.r.review?.trainAM||'unknown'};
+        }
+      }
       const {r,rows} = i<3 ? night : morning;
       const row = rows.find(x=>x.id===id);
       return {id,label,tip,date:i<3?prev:date,time:row?.time || '予定外',
@@ -1481,7 +1516,7 @@
     const r=routineRead(date), data={date};
     if (['normal','late','off'].includes(r.mode)) data.mode=r.mode;
     if (typeof r.training==='boolean') data.training=r.training;
-    for (const [id] of reviewTasks) {
+    for (const [id] of [...reviewTasks,['studyNight'],['exerciseNight'],['trainAM']]) {
       if (r[id]) data[id]='done';
       else if (['rest','miss'].includes(r.review?.[id])) data[id]=r.review[id];
       else if (Object.hasOwn(r,id)) data[id]='unknown';
@@ -1593,7 +1628,7 @@
     $('reviewFeedback').innerHTML='<b>'+summary.counts+'</b>'+summary.lines.map(t=>'<div>'+esc(t)+'</div>').join('');
     const choices=[['done','できた'],['miss','見送り'],['rest','休み']];
     $('reviewList').innerHTML=days[0].map((t,i)=>{
-      const heading=i===0||i===3 ? '<h4>'+t.date.slice(5).replace('-','/')+(i===0?' 夜':' 朝')+'</h4>':'';
+      const heading=i===0 ? '<h4>'+addDays(date,-1).slice(5).replace('-','/')+' 夜 〜 '+date.slice(5).replace('-','/')+' 朝</h4>':'';
       return heading+'<div class="rv-row"><span>'+t.label+'<small>'+t.time+'</small></span>'+
         choices.map(([v,l])=>'<button type="button" aria-label="'+t.label+' '+l+'" data-rv="'+t.id+'" data-choice="'+v+'" aria-pressed="'+(t.status===v)+'">'+l+'</button>').join('')+'</div>';
     }).join('');
@@ -1622,9 +1657,10 @@
     const choice=btn.dataset.choice;
     const value=item.status===choice?'unknown':choice;
     routineSave(r=>{
-      r[item.id]=value==='done';
-      r.review={...r.review,[item.id]:value};
-      if (item.id==='train' && value==='done') r.training=true;
+      const key=item.key||item.id;
+      r[key]=value==='done';
+      r.review={...r.review,[key]:value};
+      if (key==='train' && value==='done') r.training=true;
     },item.date);
   };
   function routineSave(change, date=state.date) {
@@ -1634,12 +1670,18 @@
     catch (_) { toast('保存できませんでした。端末の保存設定を確認してください'); }
     renderRoutine();
   }
+  for (const [element,key] of [['nightGym','train'],['nightOther','exerciseNight'],['nightStudy','studyNight']]) {
+    $(element).onchange=ev=>routineSave(r=>{
+      r[key]=ev.target.checked;
+      if (r.review) delete r.review[key];
+    });
+  }
   $('routineMode').onchange = ev => routineSave(r => {
-    if (r.train && ev.target.value === 'late') { toast('筋トレのチェックを外してから変更してください'); return; }
+
     r.mode = ev.target.value;
   });
   $('routineTrain').onchange = ev => routineSave(r => {
-    if (r.train && !ev.target.checked) { toast('筋トレのチェックを外してから変更してください'); return; }
+
     r.training = ev.target.checked;
   });
   $('routineRows').onclick = ev => {
@@ -2118,7 +2160,7 @@
   }catch(e){recordPushMessage(e.message);}finally{recordPushBusy=false;}};
 
   // 新しい版が公開されていたら、端末に保存した画面を入れ替えて読み込み直す（入力中は待つ）
-  const APP_VERSION = '20261224221401';
+  const APP_VERSION = '20261224222001';
   function checkUpdate() {
     if (!IS_SITE || APP_VERSION === 'dev') return;
     fetch('./?nosw=' + Date.now(), { cache: 'no-store' }).then((r) => (r.ok ? r.text() : '')).then((html) => {
