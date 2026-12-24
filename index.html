@@ -331,6 +331,16 @@
   #routineRows .on {color:var(--done);background:var(--done-bg);border-radius:10px}
   .rt-info {display:flex;gap:10px;padding:6px 4px;color:var(--muted);font-size:12px}
   .rt-time {flex:none;width:47px;font-size:13px;font-variant-numeric:tabular-nums}
+  .seg.rv-tabs {grid-template-columns:1fr 1fr;margin:6px 0 12px}
+  .rv-tabs button {min-height:38px}
+  #reviewFeedback {background:var(--plan-bg);padding:12px;border-radius:14px;font-size:13px;line-height:1.6;margin-bottom:8px}
+  #reviewFeedback b {color:var(--plan);font-size:12px}
+  #reviewList h4 {margin:15px 0 5px;font-size:14px}
+  .rv-row {display:grid;grid-template-columns:minmax(0,1fr) repeat(3,minmax(0,18%));gap:4px;align-items:center;font-size:13px;padding:5px 0;border-top:1px solid var(--line)}
+  .rv-row small {display:block;color:var(--muted)}
+  .rv-row button {background:var(--surface-2);min-height:42px;border-radius:10px;font-size:12px;padding:2px}
+  .rv-row [aria-pressed=true] {background:var(--plan-bg);color:var(--plan);font-weight:bold;box-shadow:inset 0 0 0 1px currentColor}
+  .rv-row [data-choice=done][aria-pressed=true] {background:var(--done-bg);color:var(--done)}
 </style>
 </head>
 <body>
@@ -397,6 +407,8 @@
 <section class="editor" id="routinePanel" inert aria-label="ルーティン">
   <div class="grab"></div>
   <div class="cp-head"><b id="routineTitle"></b><span id="routineCount"></span></div>
+  <div class="seg rv-tabs"><button type="button" class="on" id="planTab">日課</button><button type="button" id="reviewTab">振り返り</button></div>
+  <div id="routineView">
   <div class="rt-controls">
     <select id="routineMode" aria-label="退社時刻・休日">
       <option value="normal">20時退社</option><option value="late">21時退社</option><option value="off">休日</option>
@@ -405,6 +417,13 @@
   </div>
   <p id="routineHint"></p>
   <div id="routineRows"></div>
+  </div>
+  <div id="reviewView" hidden>
+    <div id="reviewFeedback" aria-live="polite"></div>
+    <p class="cp-note">前夜から当日の朝まで。選択すると日課にも反映します。再タップで解除。休み・未入力は見送りに含めません。</p>
+    <div id="reviewList"></div>
+    <details style="margin:14px 0;font-size:13px"><summary style="padding:10px 0;font-weight:700">直近7日間の内訳</summary><div id="reviewStats"></div></details>
+  </div>
   <p class="cp-note">チェックはこの端末のブラウザに保存されます。シートの「今日のチェック」とは別の記録です。</p>
   <div class="actions"><button class="ghost" id="routineClose" type="button" style="flex:1">閉じる</button></div>
 </section>
@@ -793,7 +812,7 @@
     call('getSleep', date).then(data => {
       if (sleepRequests[date] !== request) return;
       sleepDays[date] = data;
-      if (state.date === date) renderSleep();
+      if (state.date === date) { renderSleep(); renderReview(); }
     }).catch(() => {});
   }
   function renderSleep() {
@@ -1380,6 +1399,7 @@
   }
   function renderRoutine() {
     const date = state.date;
+    renderReview();
     const bar = $('routineBar');
     bar.hidden = date < '2026-12-23';
     if (bar.hidden) return;
@@ -1404,8 +1424,88 @@
         '<span class="box">' + (r[id]?'✓':'') + '</span></button>';
     }).join('');
   }
-  function routineSave(change) {
-    const date = state.date;
+  const reviewTasks = [
+    ['train','筋トレ','帰宅したら、座る前にトレーニングウェアに着替える。'],
+    ['journal','手書きの日記','夕食の前にノートを開いておき、片付けが終わったら自由に書く。'],
+    ['sleep','予定時刻に就寝','今夜は寝る準備を15分早め、歯磨きを済ませてから自由時間にする。'],
+    ['wake','予定時刻に起床','今夜は目覚ましをベッドから手の届かない場所に置く。'],
+    ['run','ランニング','寝る前に玄関にシューズとウェアをまとめて置く。'],
+    ['meditate','瞑想','身支度を終えたら、その場で10分のタイマーを押す。'],
+    ['study','マーケの勉強','今夜のうちに教材を開き、明日の30分で読む範囲を決める。'],
+    ['read','読書','次に電車に乗る前に、バッグから本を出しておく。']
+  ];
+  function reviewFor(date) {
+    const prev = addDays(date,-1);
+    const night = routinePlan(prev), morning = routinePlan(date);
+    return reviewTasks.map(([id,label,tip],i) => {
+      const {r,rows} = i<3 ? night : morning;
+      const row = rows.find(x=>x.id===id);
+      return {id,label,tip,date:i<3?prev:date,time:row?.time || '予定外',
+        status:r[id] ? 'done' : r.review?.[id] || (row?'unknown':'rest')};
+    });
+  }
+  function reviewSummary(days,minutes) {
+    const today = days[0];
+    const count = status=>today.filter(t=>t.status===status).length;
+    const tally = (id,status)=>days.filter(d=>d.some(t=>t.id===id && t.status===status)).length;
+    const repeated = today.map(t=>({...t,n:tally(t.id,'miss')}))
+      .filter(t=>t.n>=2 && t.status!=='rest' && t.status!=='done').sort((a,b)=>b.n-a.n)[0];
+    const missed = today.find(t=>t.status==='miss');
+    const kept = today.filter(t=>t.status==='done').sort((a,b)=>tally(b.id,'done')-tally(a.id,'done'))[0];
+    const sleep = Number.isFinite(minutes) && minutes>0;
+    const lines = [];
+    if (sleep) lines.push('Garmin 実睡眠 '+Math.floor(minutes/60)+'時間'+minutes%60+'分（目標6時間30分）');
+    if (kept) lines.push(kept.label+'は直近7日で'+tally(kept.id,'done')+'日できました。');
+    if (sleep && minutes<390) lines.push('今夜は起床予定から逆算し、寝付く時間も含めて睡眠枠を先に確保しましょう。');
+    else if (repeated) lines.push(repeated.label+'は直近7日で見送りが'+repeated.n+'回。'+repeated.tip);
+    else if (missed) lines.push('次の一手　'+missed.tip);
+    else if (kept) lines.push('次回も「'+kept.label+'」を始められたきっかけをそのまま使いましょう。');
+    else lines.push('覚えている項目だけ選ぶと、ここに改善案が出ます。');
+    return {counts:'できた '+count('done')+'　見送り '+count('miss')+'　休み '+count('rest')+'　未入力 '+count('unknown'),lines};
+  }
+  function renderReview() {
+    if ($('reviewView').hidden) return;
+    const date=state.date;
+    const days=Array.from({length:7},(_,i)=>reviewFor(addDays(date,-i)));
+    const summary=reviewSummary(days,sleepDays[date]?.sleepMin);
+    $('reviewFeedback').innerHTML='<b>'+summary.counts+'</b>'+summary.lines.map(t=>'<div>'+esc(t)+'</div>').join('');
+    const choices=[['done','できた'],['miss','見送り'],['rest','休み']];
+    $('reviewList').innerHTML=days[0].map((t,i)=>{
+      const heading=i===0||i===3 ? '<h4>'+t.date.slice(5).replace('-','/')+(i===0?' 夜':' 朝')+'</h4>':'';
+      return heading+'<div class="rv-row"><span>'+t.label+'<small>'+t.time+'</small></span>'+
+        choices.map(([v,l])=>'<button type="button" aria-label="'+t.label+' '+l+'" data-rv="'+t.id+'" data-choice="'+v+'" aria-pressed="'+(t.status===v)+'">'+l+'</button>').join('')+'</div>';
+    }).join('');
+    const stats=days[0].map(t=>{
+      const count=s=>days.filter(day=>day.some(row=>row.id===t.id && row.status===s)).length;
+      const done=count('done'),miss=count('miss');
+      return '<div style="display:flex;justify-content:space-between;padding:5px 0"><span>'+t.label+'</span><span>'+(done+miss ? 'できた '+done+'　見送り '+miss : '記録なし')+'</span></div>';
+    });
+    $('reviewStats').innerHTML=stats.join('');
+  }
+  function switchRoutineTab(review) {
+    $('reviewView').hidden=!review;
+    $('routineView').hidden=review;
+    $('reviewTab').classList.toggle('on',review);
+    $('planTab').classList.toggle('on',!review);
+    $('routineCount').hidden=review;
+    $('routinePanel').scrollTop=0;
+    renderReview();
+  }
+  $('reviewTab').onclick=()=>switchRoutineTab(true);
+  $('planTab').onclick=()=>switchRoutineTab(false);
+  $('reviewList').onclick=ev=>{
+    const btn=ev.target.closest('[data-rv]');
+    if (!btn) return;
+    const item=reviewFor(state.date).find(t=>t.id===btn.dataset.rv);
+    const choice=btn.dataset.choice;
+    const value=item.status===choice?'unknown':choice;
+    routineSave(r=>{
+      r[item.id]=value==='done';
+      r.review={...r.review,[item.id]:value};
+      if (item.id==='train' && value==='done') r.training=true;
+    },item.date);
+  };
+  function routineSave(change, date=state.date) {
     const r = routineRead(date);
     change(r);
     try { localStorage.setItem(routinePrefix+date,JSON.stringify(r)); }
@@ -1424,7 +1524,7 @@
     const button = ev.target.closest('[data-task]');
     if (!button) return;
     const key = button.dataset.task;
-    routineSave(r => { r[key] = !r[key]; if (key === 'train' && r[key]) r.training = true; });
+    routineSave(r => { r[key] = !r[key]; if (r.review) delete r.review[key]; if (key === 'train' && r[key]) r.training = true; });
     const next = $('routineRows').querySelector('[data-task="'+key+'"]');
     if (next) next.focus({preventScroll:true});
   };
@@ -1434,6 +1534,7 @@
     $('scrim').classList.remove('on');
   }
   $('routineBar').onclick = () => {
+    switchRoutineTab(false);
     renderRoutine();
     $('scrim').classList.add('on');
     $('routinePanel').inert = false;
@@ -1895,7 +1996,7 @@
   }catch(e){recordPushMessage(e.message);}finally{recordPushBusy=false;}};
 
   // 新しい版が公開されていたら、端末に保存した画面を入れ替えて読み込み直す（入力中は待つ）
-  const APP_VERSION = '20261223165001';
+  const APP_VERSION = '20261224101501';
   function checkUpdate() {
     if (!IS_SITE || APP_VERSION === 'dev') return;
     fetch('./?nosw=' + Date.now(), { cache: 'no-store' }).then((r) => (r.ok ? r.text() : '')).then((html) => {
