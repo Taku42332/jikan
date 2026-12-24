@@ -419,12 +419,14 @@
   <div id="routineRows"></div>
   </div>
   <div id="reviewView" hidden>
+    <section style="padding:12px;margin-bottom:10px;background:var(--done-bg);border-radius:14px;font-size:13px;line-height:1.65"><b style="color:var(--done)">AIからの提案</b><div id="aiAdvice" style="white-space:pre-line"></div></section>
     <div id="reviewFeedback" aria-live="polite"></div>
     <p class="cp-note">前夜から当日の朝まで。選択すると日課にも反映します。再タップで解除。休み・未入力は見送りに含めません。</p>
     <div id="reviewList"></div>
     <details style="margin:14px 0;font-size:13px"><summary style="padding:10px 0;font-weight:700">直近7日間の内訳</summary><div id="reviewStats"></div></details>
   </div>
-  <p class="cp-note">チェックはこの端末のブラウザに保存されます。シートの「今日のチェック」とは別の記録です。</p>
+  <div style="padding:10px 0;display:flex;align-items:center;justify-content:space-between;gap:8px"><span id="aiStatus" role="status" style="font-size:12px"></span><button class="mini" type="button" id="aiRetry" style="flex:none">再同期</button></div>
+  <p class="cp-note">退社区分・筋トレ予定・チェック結果・連携済みの睡眠時間を「時間管理」シートに同期します。日記の本文は不要です。予定の変更は個人カレンダーで確認できます。</p>
   <div class="actions"><button class="ghost" id="routineClose" type="button" style="flex:1">閉じる</button></div>
 </section>
 <section class="editor" id="checkPanel" aria-label="今日のチェック">
@@ -812,6 +814,7 @@
     call('getSleep', date).then(data => {
       if (sleepRequests[date] !== request) return;
       sleepDays[date] = data;
+      if (data?.sleepMin>0) aiQueue(date);
       if (state.date === date) { renderSleep(); renderReview(); }
     }).catch(() => {});
   }
@@ -920,7 +923,7 @@
     $('insertHint').hidden = !insertActual;
 
     // 直前のネクストアクションを参考表示
-    const before = state.day.columns.next.filter((sp) => sp.e < s).pop();
+    const before = state.day.columns.next.filter((sp) => sp.e < s && !sp.text.startsWith(aiReply)).pop();
     $('prevNext').textContent = before ? '前回（' + slotLabel(before.s) + '）：' + before.text : '';
 
     fillRange();
@@ -1400,6 +1403,7 @@
   function renderRoutine() {
     const date = state.date;
     renderReview();
+    aiStatus();
     const bar = $('routineBar');
     bar.hidden = date < '2026-12-23';
     if (bar.hidden) return;
@@ -1463,6 +1467,120 @@
     else lines.push('覚えている項目だけ選ぶと、ここに改善案が出ます。');
     return {counts:'できた '+count('done')+'　見送り '+count('miss')+'　休み '+count('rest')+'　未入力 '+count('unknown'),lines};
   }
+  // 既存の認証済み日別シートを使う。日課は所感欄の独立した1枠、AIの返答は次の行動欄。
+  const aiTag='[日課v1] ', aiReply='[AI振り返り] ';
+  const aiKey='jikan-review-sync-v1:', aiBusy=new Set(), aiTimers={}, aiErrors={};
+  function localSync(date) {
+    try { return JSON.parse(localStorage.getItem(aiKey+date)) || {}; } catch (_) { return {}; }
+  }
+  function aiSummary(date) {
+    const r=routineRead(date), data={date};
+    if (['normal','late','off'].includes(r.mode)) data.mode=r.mode;
+    if (typeof r.training==='boolean') data.training=r.training;
+    for (const [id] of reviewTasks) {
+      if (r[id]) data[id]='done';
+      else if (['rest','miss'].includes(r.review?.[id])) data[id]=r.review[id];
+      else if (Object.hasOwn(r,id)) data[id]='unknown';
+    }
+    const sleep=sleepDays[date]?.sleepMin;
+    if (Number.isFinite(sleep) && sleep>0) data.sleepMin=sleep;
+    return data;
+  }
+  function aiSlot(day,date) {
+    const cols=day.columns;
+    if (!cols || !Array.isArray(cols.feel) || !Array.isArray(cols.done) || !Array.isArray(cols.next)) throw Error('シートを確認できません');
+    const spans=['done','feel','next','ans'].flatMap(k=>cols[k]||[]);
+    const owned=cols.feel.filter(x=>x.text.startsWith(aiTag));
+    if (owned.length>1) throw Error('日課の重複を確認してください');
+    const old=owned[0];
+    const free=i=>spans.every(x=>x===old || x.s>i || x.e<i);
+    if (old) {
+      const data=JSON.parse(old.text.slice(aiTag.length));
+      if (data.date!==date || old.s!==old.e || !free(old.s)) throw Error('既存の記録を保護するため同期を保留しました');
+      return {i:old.s,data};
+    }
+    const i=[7,8,9,6,5,4,3,2,10,11].find(free);
+    if (i===undefined) throw Error('早朝の記録欄に空きがありません');
+    return {i,data:{}};
+  }
+  function aiStatus() {
+    const dates=[addDays(state.date,-1),state.date];
+    const notes=dates.map(d=>{
+      const rec=localSync(d);
+      const status=aiErrors[d] || (aiBusy.has(d)?'同期中':rec.pending?'同期待ち':rec.sent?'同期済み':'未送信');
+      return d.slice(5).replace('-','/')+' '+status;
+    });
+    $('aiStatus').textContent=notes.join(' ・ ');
+    const answer=state.day?.date===state.date && state.day.columns.next?.find(x=>x.text.startsWith(aiReply));
+    $('aiAdvice').textContent=answer?answer.text.slice(aiReply.length):'この日のAI提案はまだありません。下は端末内の簡易フィードバックです。';
+  }
+  function aiQueue(date,force=false) {
+    if (date<'2026-12-23' || date>addDays(ymd(new Date()),1)) return;
+    const rec=localSync(date),data=aiSummary(date);
+    if (Object.keys(data).length<=1 && !rec.pending) return;
+    if (!force && !rec.pending && rec.sent===JSON.stringify(data)) return;
+    try {
+      localStorage.setItem(aiKey+date, JSON.stringify({...rec,pending:true}));
+      delete aiErrors[date];
+    } catch (_) { aiErrors[date]='保存不可'; aiStatus(); return; }
+    clearTimeout(aiTimers[date]);
+    aiTimers[date]=setTimeout(()=>aiPush(date),450);
+    aiStatus();
+  }
+  async function aiPush(date) {
+    if (aiBusy.has(date) || !localSync(date).pending) return;
+    aiBusy.add(date);
+    aiStatus();
+    const snapshot=aiSummary(date), sent=JSON.stringify(snapshot);
+    try {
+      const job=dayWriteQueue.catch(()=>{}).then(async()=>{
+        if (state.edit || dayPending[date] || outboxRead().some(x=>x.payload.date===date)) throw Error('入力の保存後に再同期してください');
+        const day=await call('getDay',date);
+        if (day.date!==date || state.edit || dayPending[date]) throw Error('記録を再確認してください');
+        const {i,data}=aiSlot(day,date);
+        const feel=aiTag+JSON.stringify({...data,...snapshot});
+        if (day.columns.feel.some(x=>x.text===feel)) return day;
+        const payload={date,start:i,end:i,startMin:i*30,endMin:(i+1)*30,
+          fields:{done:'',feel,next:'',ans:''},prev:null,
+          id:'routine-'+Date.now()+'-'+Math.random().toString(36).slice(2)};
+        const result=await call('saveBlock',payload);
+        if (!result?.columns?.feel?.some(x=>x.text===feel)) throw Error('シート反映を確認できません');
+        return result;
+      });
+      dayWriteQueue=job;
+      const result=await job;
+      if (!dayPending[date] && !state.edit) {
+        changeDay(date);
+        acceptDay(date,result,{revision:dayRevision[date],write:true});
+      }
+      const pending=JSON.stringify(aiSummary(date))!==sent;
+      localStorage.setItem(aiKey+date,JSON.stringify({pending,sent}));
+      delete aiErrors[date];
+      if (pending) setTimeout(()=>aiPush(date),250);
+    } catch (err) {
+      aiErrors[date]=/^(早朝|既存|入力|日課|シート)/.test(err.message)?err.message:'同期保留';
+    } finally { aiBusy.delete(date); aiStatus(); }
+  }
+  function aiResume() {
+    const today=ymd(new Date());
+    for (let i=-6;i<=1;i++) {
+      const date=addDays(today,i);
+      if (localSync(date).pending || !localSync(date).sent) aiQueue(date);
+    }
+    aiStatus();
+  }
+  $('aiRetry').onclick=()=>{
+    aiQueue(addDays(state.date,-1),true);
+    aiQueue(state.date,true);
+    load(state.date,{});
+  };
+  window.addEventListener('online',aiResume);
+  document.addEventListener('visibilitychange',()=>{
+    if (document.hidden) {
+      for (const date of Object.keys(aiTimers)) if (localSync(date).pending) aiPush(date);
+    } else aiResume();
+  });
+
   function renderReview() {
     if ($('reviewView').hidden) return;
     const date=state.date;
@@ -1508,7 +1626,7 @@
   function routineSave(change, date=state.date) {
     const r = routineRead(date);
     change(r);
-    try { localStorage.setItem(routinePrefix+date,JSON.stringify(r)); }
+    try { localStorage.setItem(routinePrefix+date,JSON.stringify(r)); aiQueue(date); }
     catch (_) { toast('保存できませんでした。端末の保存設定を確認してください'); }
     renderRoutine();
   }
@@ -1996,7 +2114,7 @@
   }catch(e){recordPushMessage(e.message);}finally{recordPushBusy=false;}};
 
   // 新しい版が公開されていたら、端末に保存した画面を入れ替えて読み込み直す（入力中は待つ）
-  const APP_VERSION = '20261224101501';
+  const APP_VERSION = '20261224102101';
   function checkUpdate() {
     if (!IS_SITE || APP_VERSION === 'dev') return;
     fetch('./?nosw=' + Date.now(), { cache: 'no-store' }).then((r) => (r.ok ? r.text() : '')).then((html) => {
@@ -2013,7 +2131,7 @@
   checkUpdate();
   document.addEventListener('visibilitychange', () => { if (!document.hidden) checkUpdate(); });
   loadValues();
-  load(state.date, { scroll: true }).then(() => flushOutbox()).then(() => checkCalendarStatus()).then(() => syncTimer());
+  load(state.date, { scroll: true }).then(() => flushOutbox()).then(()=>aiResume()).then(() => checkCalendarStatus()).then(() => syncTimer());
 })();
 </script>
 </body>
