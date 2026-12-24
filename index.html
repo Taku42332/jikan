@@ -1362,20 +1362,24 @@
     const r = routineRead(date);
     const mode = r.mode || (day === 0 || day === 6 ? 'off' : 'normal');
     const late = mode === 'late', off = mode === 'off';
-    const shift = routineRead(addDays(date,-1)).mode === 'late';
+    const syncedPlan = (state.day?.date === date ? state.day : state.cache?.[date])?.columns?.plan || [];
+    const shift = routineRead(addDays(date,-1)).mode === 'late' ||
+      syncedPlan.some(sp => sp.s === 14 && sp.text.includes('起床・水分補給'));
     const train = !late && (r.training ?? (off || [1,2,4].includes(day)));
     const rows = [];
     const add = (time, label, id) => rows.push({time, label, id});
-    add(shift ? '7:00' : '6:30','起床・着替え・外へ移動','wake');
-    add(shift ? '7:15' : '6:45','ランニング 15分','run');
-    add(shift ? '7:30' : '7:00','帰宅・クールダウン');
-    add(shift ? '7:40' : '7:10','シャワー・身支度');
-    add(shift ? '8:05' : '7:35','瞑想 10分','meditate');
-    if (!shift || off) add(shift ? '8:15' : '7:45','マーケティングの勉強 30分','study');
+    const shortMorning = shift && !off;
+    add(shift ? '7:00' : '6:30',shortMorning ? '起床・水分補給' : '起床・着替え・外へ移動','wake');
+    if (!shortMorning) {
+      add(shift ? '7:15' : '6:45','ランニング 15分','run');
+      add(shift ? '7:30' : '7:00','帰宅・クールダウン');
+    }
+    add(shift && off ? '7:40' : '7:10','シャワー・身支度');
+    add(shift && off ? '8:05' : '7:35','瞑想 10分','meditate');
+    add(shift && off ? '8:15' : '7:45','自宅でマーケティングの勉強 30分','study');
     if (!off) {
       add('8:15','出発準備');
-      if (shift) add('8:25','通勤中にマーケティングの勉強 30分','study');
-      add(shift ? '通勤中' : '8:25','通勤・読書','read');
+      add('8:25','通勤・読書','read');
       add('9:40','仕事開始');
       add(late ? '21:00' : '20:00','退社');
     } else add('日中','読書','read');
@@ -1420,7 +1424,7 @@
     $('routineMode').value = mode;
     $('routineTrain').checked = train;
     $('routineTrain').disabled = mode === 'late';
-    $('routineHint').textContent = mode === 'late' ? '筋トレ休み。翌朝は7時起床。平日の勉強は行きの電車で30分。' : '筋トレは週5回が目標。曜日は変更できます。';
+    $('routineHint').textContent = mode === 'late' ? '筋トレ休み。翌朝は7時起床。出勤日はランニングを休み、7:45から自宅で勉強。通勤中は読書のみ。' : '筋トレは週5回が目標。曜日は変更できます。';
     $('routineRows').innerHTML = rows.map(({time,label,id}) => {
       const detail = '<span class="rt-time">' + time + '</span><span>' + label + '</span>';
       if (!id) return '<div class="rt-info">' + detail + '</div>';
@@ -2114,7 +2118,7 @@
   }catch(e){recordPushMessage(e.message);}finally{recordPushBusy=false;}};
 
   // 新しい版が公開されていたら、端末に保存した画面を入れ替えて読み込み直す（入力中は待つ）
-  const APP_VERSION = '20261224102101';
+  const APP_VERSION = '20261224221401';
   function checkUpdate() {
     if (!IS_SITE || APP_VERSION === 'dev') return;
     fetch('./?nosw=' + Date.now(), { cache: 'no-store' }).then((r) => (r.ok ? r.text() : '')).then((html) => {
